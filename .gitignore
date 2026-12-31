@@ -1,0 +1,8 @@
+node_modules/
+.env*
+!.env.example
+.seed-credentials.json
+/uploads/
+coverage/
+*.log
+npm-debug.log*
