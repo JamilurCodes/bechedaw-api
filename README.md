@@ -1,0 +1,115 @@
+# Bechedaw.com — API Server
+
+Express 5 ESM API for Bechedaw.com. It talks to MongoDB through the native `mongodb` driver, verifies Better Auth-issued JWTs against the web app's JWKS, integrates Stripe Checkout (with an optional webhook), exposes public catalog search and dashboards, stores private seller documents, sends optional SMTP email, and grounds the Bechedaw Assistant in live listings.
+
+See the root [`README.md`](../README.md) for full project setup and [`docs/API_REFERENCE.md`](../docs/API_REFERENCE.md) for every route group.
+
+## Requirements
+
+- Node.js 22+ and npm
+- MongoDB (local or hosted); use the same MongoDB URI/database as `../web`
+- Running web app (`../web`) for Better Auth/JWKS issuance and the development seed script
+- Optional: Stripe test credentials, Stripe webhook signing secret, Gemini API key, ImgBB API key, SMTP server
+
+## Setup
+
+1. Copy `.env.example` to `.env` and configure values matching `../web/.env`:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+2. Install dependencies from this directory:
+
+   ```bash
+   npm ci
+   ```
+
+3. Start the API:
+
+   ```bash
+   npm run dev
+   ```
+
+   Liveness: `GET http://localhost:8000/api/health`  
+   Readiness (includes MongoDB ping): `GET http://localhost:8000/api/health/ready`
+
+`npm start` connects to MongoDB, runs idempotent index creation (outside `NODE_ENV=test`), and starts the server. Run `npm run seed` only against a development database while the web app is running; seed accounts are provisioned through Better Auth and generated local passwords are stored in git-ignored `.seed-credentials.json`.
+
+## Environment variables
+
+| Name | Required | Purpose |
+| --- | --- | --- |
+| `NODE_ENV` | No | `development`, `production`, or `test` (tests force `test`) |
+| `PORT` | No | API port, default `8000` |
+| `MONGODB_URI` | Yes | MongoDB connection string, shared with `../web` |
+| `MONGODB_DB_NAME` | Yes | Database name (`DB_NAME` is a fallback) |
+| `BETTER_AUTH_URL` | Yes | Public Next.js origin, used to fetch JWKS and validate JWT issuer |
+| `CLIENT_URL` | No | Web origin used in return URLs (falls back to `BETTER_AUTH_URL`) |
+| `CORS_ORIGINS` | Yes | Comma-separated exact browser origins allowed by CORS |
+| `JWT_AUDIENCE` | No | Required JWT audience, default `bechedaw-api` |
+| `STRIPE_SECRET_KEY`, `STRIPE_CURRENCY` | No | Stripe Checkout credentials/currency; checkout reports a controlled unavailable response when absent |
+| `STRIPE_WEBHOOK_SECRET` | No | Optional Stripe webhook signing secret; leave blank to disable `POST /api/payments/webhook` (returns 503) |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | No | Optional Bechedaw Assistant provider |
+| `CHATBOT_REQUIRE_AUTH` | No | Default `true`; set `false` to allow anonymous assistant requests |
+| `IMGBB_API_KEY` | No | Optional public image uploads |
+| `PRIVATE_UPLOAD_DIR` | No | Optional filesystem directory for private seller documents (outside the web root) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM` | No | Optional SMTP delivery; email safely skips when unconfigured |
+| `CONTACT_TO_EMAIL` | No | Contact-form recipient; defaults to `EMAIL_FROM` or `support@bechedaw.com` |
+
+`.env` files are local secrets and must not be committed. Provider keys stay in this package and must never be exposed through web `NEXT_PUBLIC_*` variables.
+
+## Scripts
+
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Start with nodemon |
+| `npm start` | Start production server and ensure indexes |
+| `npm run lint` | ESLint |
+| `npm test` | Run integration tests against `bechedaw_test` |
+| `npm run indexes` | Ensure indexes on the configured database |
+| `npm run seed` | Seed local demo data (requires the web app running) |
+
+Recommended verification order:
+
+```bash
+npm run lint
+npm test
+```
+
+## Source layout
+
+- `server.js` — connect to MongoDB, ensure indexes, listen, graceful shutdown
+- `src/app.js` — Express app assembly, CORS allowlist, security headers, middleware/route order
+- `src/config/` — environment parsing, MongoDB connection, index definitions
+- `src/middleware/` — JWT verification/live user loading, role guards, rate limiting, database attachment
+- `src/lib/` — errors, validation helpers, schemas, currency/ID/format helpers
+- `src/services/` — email adapter, notification/audit helpers, private document storage
+- `src/modules/` — feature modules (`users`, `wishlist`, `notifications`, `uploads`, `categories`, `listings`, `sellerApplications`, `orders`, `payments`, `reviews`, `dashboard`, `aiAssistant`, `contact`, `admin`)
+- `tests/` — `node:test` integration suite
+
+## Key behaviors and security
+
+- **Authentication/authorization:** `verifyToken` verifies EdDSA JWT signature, issuer, audience, and expiry against `${BETTER_AUTH_URL}/api/auth/jwks`, then loads the current user from MongoDB. Roles, `sellerStatus`, and `isBanned` always come from the live database, never from token claims. Protected routes layer middleware and route-level ownership checks (orders, payments, wishlist, notifications, uploads, seller listings).
+- **Validation:** controllers use `zod` strict schemas and reject unexpected fields. Money is derived server-side from listing documents; browser-supplied prices are never trusted. Public listing search uses allowlisted filters/sorts and bounded pagination.
+- **Rate limiting:** `generalLimiter` applies to `/api`; write, payment, upload, AI, and contact limiters are applied to sensitive routes. Limiters skip only when `NODE_ENV=test`.
+- **Security headers:** responses set `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`; `x-powered-by` is disabled.
+- **Contact endpoint:** `POST /api/contact` is public, rate-limited (5 requests per 15 minutes), validated with a strict schema, and sanitizes messages to plain text (control characters and HTML tags removed, newlines normalized). Messages are persisted to `contactMessages` and sent to `CONTACT_TO_EMAIL` through the existing nodemailer adapter when SMTP is configured; without SMTP the request still succeeds with `delivered: false` and never throws.
+- **Stripe Checkout:** amount/currency come from MongoDB. The protected return-verification endpoint (`GET /api/payments/verify`) and status polling remain authoritative and unchanged in behavior; they retrieve the Checkout Session from Stripe and validate ownership, metadata, amount, currency, and paid state before atomically claiming payment/order/listing.
+- **Optional Stripe webhook:** `POST /api/payments/webhook` is mounted in `src/app.js` before `express.json` with `express.raw({ type: "application/json" })`, so signature verification uses the exact raw payload. It requires `STRIPE_WEBHOOK_SECRET` and a configured Stripe key (otherwise 503), verifies `stripe-signature` with Stripe's SDK, rejects missing/invalid signatures, deduplicates events by Stripe event ID using `_id` plus the `stripeWebhookEvents` collection, and reuses the same `processPaidSession` validation/atomic state transitions as return verification. The webhook is optional and additive: checkout and return verification do not depend on it. No real Stripe card transaction or live webhook delivery is exercised by the automated tests.
+- **Seller documents/uploads:** multer uses memory storage with a 5 MB limit, one file, and MIME allowlists. Private documents are stored through the private storage adapter and streamed only to authorized admins; uploads are audited. Public images require `IMGBB_API_KEY`.
+- **AI assistant:** request schema limits message length (600) and history (6); `sanitizeCriteria` enforces category slug, condition, sort, and price bounds. Listing facts in product cards always come from MongoDB search results, not model output. Without `GEMINI_API_KEY` the route returns a controlled 503 `AI_NOT_CONFIGURED`.
+- **Reviews:** only the buyer of a paid, delivered order can create one review per order; rating filter/order ID inputs are validated and MongoDB unique index prevents duplicates.
+- **Notifications:** recipient-scoped reads/updates; audit logs are admin-only.
+
+## Indexes
+
+`src/config/indexes.js` creates indexes idempotently (startup outside test mode or `npm run indexes`), including unique indexes for user email, category slug, reviews per order, private uploads, and Stripe webhook `eventId`. If duplicate data prevents a unique index, the script skips it with a warning instead of deleting data.
+
+## Integration tests
+
+`npm test` runs `node --test tests/*.test.js`. The suite requires `MONGODB_URI` (from `.env` or environment) and always forces the database name to `bechedaw_test`, so the normal development/production database is not mutated. It starts a local JWKS server with generated EdDSA keys, signs test JWTs, and creates per-run fixtures that are cleaned up afterward.
+
+Covered workflows include: health/readiness, security headers, malformed JSON, live-user auth/bans, role boundaries, profile allowlists, listing search/filter/pagination, seller listing submission, wishlist isolation, contact validation/sanitization/SMTP-safe skip, seller application and seller account approve/reject, listing moderation approve/reject, signed Stripe webhook verification/idempotency/mismatch rejection, payment verification input/ownership/receipt checks, order ship/deliver/cancel transitions, duplicate payment prevention, review eligibility/duplicates, assistant request validation and criteria sanitization, analytics dashboards, notifications scoping/read state, and upload validation/private document storage.
+
+The suite deliberately does not make external network calls to Stripe, Gemini, ImgBB, or SMTP. A real Stripe test-card payment, live webhook delivery, live Gemini response, and SMTP delivery remain external manual checks. Do not claim they passed without running them with real credentials.
