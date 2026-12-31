@@ -19,7 +19,7 @@ import {
   verifyCheckoutHandler,
 } from "./controller.js";
 
-/** Payments mounted at /api/payments — Stripe Checkout, no webhooks. */
+/** Payments mounted at /api/payments — Stripe Checkout; optional webhook is mounted in app.js before JSON parsing. */
 export const paymentsRouter = Router();
 paymentsRouter.use(verifyToken);
 paymentsRouter.post("/checkout", paymentLimiter, createCheckoutHandler);

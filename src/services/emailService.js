@@ -25,13 +25,14 @@ function getTransporter() {
  * In-app notifications are the reliable core; when SMTP is not configured this
  * safely skips delivery and returns false so workflows never fail because of email.
  */
-export async function sendEmail({ to, subject, text, html }) {
+export async function sendEmail({ to, subject, text, html, replyTo }) {
   const transport = getTransporter();
   if (!transport || !to) return false;
   try {
     await transport.sendMail({
       from: env.smtp.from,
       to,
+      replyTo: replyTo || undefined,
       subject,
       text,
       html: html || undefined,
@@ -50,19 +51,20 @@ function wrap(title, lines) {
   return `<div style="font-family:Arial,Helvetica,sans-serif;background:#faf7f2;padding:24px">
     <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e7e0d5;border-radius:12px;padding:28px">
       <p style="margin:0 0 4px;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#0f5f57;font-weight:700">Bechedaw.com</p>
-      <h1 style="margin:0 0 18px;font-size:22px;color:#1c2321">${title}</h1>
+      <h1 style="margin:0 0 18px;font-size:22px;color:#1c2321">${escapeHtml(title)}</h1>
       ${body}
       <p style="margin:22px 0 0;font-size:12px;color:#77807b">You are receiving this because you have a Bechedaw.com account.</p>
     </div>
   </div>`;
 }
 
-const escapeHtml = (value) =>
+export const escapeHtml = (value) =>
   String(value ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 
 export async function sendSellerApplicationEmail({ to, name, status, businessName, note }) {
   const approved = status === "approved";
@@ -134,5 +136,28 @@ export async function sendOrderEmail({ to, name, title, subject, lines }) {
     subject: `Bechedaw: ${subject}`,
     text: [`Hi ${name},`, ...lines].join("\n\n"),
     html: wrap(title, [`Hi ${escapeHtml(name)},`, ...lines.map(escapeHtml)]),
+  });
+}
+
+/**
+ * Deliver a sanitized contact-form message to the configured support inbox.
+ * Returns false (never throws) when SMTP is not configured or delivery fails.
+ */
+export async function sendContactEmail({ name, email, topic, message }) {
+  const safeName = escapeHtml(name);
+  const safeEmail = escapeHtml(email);
+  const safeTopic = escapeHtml(topic);
+  const safeMessage = escapeHtml(message).replace(/\r?\n/g, "<br>");
+  const lines = [
+    `<strong>From:</strong> ${safeName} &lt;${safeEmail}&gt;`,
+    `<strong>Topic:</strong> ${safeTopic}`,
+    safeMessage,
+  ];
+  return sendEmail({
+    to: env.contactToEmail,
+    replyTo: email,
+    subject: `Bechedaw contact: ${topic}`,
+    text: [`From: ${name} <${email}>`, `Topic: ${topic}`, "", message].join("\n"),
+    html: wrap(`Contact message: ${topic}`, lines),
   });
 }

@@ -337,7 +337,10 @@ export async function cancelOrder(db, viewer, orderId) {
         $set: {
           status: "failed",
           updatedAt: now,
-          "gatewayResponse.note": "Order cancelled before payment completed",
+          gatewayResponse: {
+            ...(payment.gatewayResponse || {}),
+            note: "Order cancelled before payment completed",
+          },
         },
       },
     );

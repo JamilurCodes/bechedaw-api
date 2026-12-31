@@ -5,6 +5,8 @@ import { pingDatabase } from "./config/db.js";
 import databaseMiddleware from "./middleware/databaseMiddleware.js";
 import { generalLimiter } from "./middleware/rateLimit.js";
 import { errorHandler, notFoundHandler } from "./lib/errors.js";
+import { contactRouter } from "./modules/contact/routes.js";
+import { stripeWebhookHandler } from "./modules/payments/controller.js";
 
 import usersRouter from "./modules/users/controller.js";
 import wishlistRouter from "./modules/wishlist/routes.js";
@@ -43,6 +45,23 @@ export function createApp() {
     }),
   );
 
+  // Conservative security headers (no external dependencies).
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    next();
+  });
+
+  // Optional Stripe webhook must receive the exact raw request body for
+  // signature verification, so it is mounted BEFORE the JSON body parsers.
+  app.post(
+    "/api/payments/webhook",
+    express.raw({ type: "application/json", limit: "1mb" }),
+    databaseMiddleware,
+    stripeWebhookHandler,
+  );
+
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ extended: false, limit: "1mb" }));
 
@@ -75,6 +94,7 @@ export function createApp() {
   app.use("/api/orders", ordersRouter);
   app.use("/api/payments", paymentsRouter);
   app.use("/api/reviews", reviewsRouter);
+  app.use("/api/contact", contactRouter);
   app.use("/api/admin", adminRouter);
 
   app.use(notFoundHandler);

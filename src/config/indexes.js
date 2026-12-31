@@ -79,6 +79,12 @@ const INDEX_SPECS = [
 
   // Private uploads
   { collection: "privateUploads", name: "privateUploads_owner_created", keys: { ownerId: 1, createdAt: -1 } },
+
+  // Stripe webhook event idempotency + contact inbox
+  { collection: "stripeWebhookEvents", name: "stripeWebhookEvents_eventId_unique", keys: { eventId: 1 }, unique: true },
+  { collection: "stripeWebhookEvents", name: "stripeWebhookEvents_created", keys: { createdAt: -1 } },
+  { collection: "contactMessages", name: "contactMessages_created", keys: { createdAt: -1 } },
+  { collection: "contactMessages", name: "contactMessages_email_created", keys: { email: 1, createdAt: -1 } },
 ];
 
 async function findDuplicates(db, spec) {

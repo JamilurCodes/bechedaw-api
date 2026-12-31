@@ -1,7 +1,7 @@
 {
   "name": "bechedaw-server",
   "version": "1.0.0",
-  "description": "Bechedaw.com marketplace API — Express 5 + MongoDB with Better Auth JWT verification, Stripe Checkout (no webhooks) and Gemini assistant.",
+  "description": "Bechedaw.com marketplace API — Express 5 + MongoDB with Better Auth JWT verification, Stripe Checkout with optional webhook, contact email and Gemini assistant.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

@@ -46,3 +46,9 @@ export const writeLimiter = limiter({
   limit: 120,
   message: "Too many requests. Please slow down and try again shortly.",
 });
+
+export const contactLimiter = limiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  message: "Too many contact messages. Please wait a few minutes and try again.",
+});

@@ -1,7 +1,10 @@
 import { z } from "zod";
-import { asyncHandler } from "../../lib/errors.js";
+import { asyncHandler, badRequest, serviceUnavailable } from "../../lib/errors.js";
 import { validate } from "../../lib/validate.js";
 import { objectIdString } from "../../lib/schemas.js";
+import { env } from "../../config/env.js";
+import { getStripe, isStripeConfigured } from "./stripe.js";
+import { handleStripeWebhookEvent } from "./webhook.js";
 import {
   cancelOrder,
   deliverOrder,
@@ -55,6 +58,40 @@ const refundSchema = z
     reason: z.string().trim().min(3, "Please provide a refund reason").max(300),
   })
   .strict();
+
+/* ----------------------------- Payments ----------------------------- */
+
+/* ----------------------------- Webhook ------------------------------ */
+
+/**
+ * POST /api/payments/webhook — optional Stripe webhook. Mounted in app.js
+ * before the JSON body parser with `express.raw`, so `req.body` is the exact
+ * signed payload. Unconfigured webhook support safely returns 503 without
+ * affecting checkout or protected return verification.
+ */
+export const stripeWebhookHandler = asyncHandler(async (req, res) => {
+  if (!env.stripeWebhookSecret || !isStripeConfigured()) {
+    throw serviceUnavailable(
+      "Stripe webhook handling is not configured on this server.",
+      "WEBHOOK_NOT_CONFIGURED",
+    );
+  }
+  const signature = req.headers["stripe-signature"];
+  if (!signature || typeof signature !== "string" || !Buffer.isBuffer(req.body) || req.body.length === 0) {
+    throw badRequest("Missing Stripe webhook signature or payload", "INVALID_SIGNATURE");
+  }
+
+  let event;
+  try {
+    event = getStripe().webhooks.constructEvent(req.body, signature, env.stripeWebhookSecret);
+  } catch (error) {
+    console.warn(`[webhook] signature verification failed: ${error?.message || error}`);
+    throw badRequest("Invalid Stripe webhook signature", "INVALID_SIGNATURE");
+  }
+
+  const result = await handleStripeWebhookEvent(req.db, event);
+  res.json({ success: true, data: result });
+});
 
 /* ----------------------------- Payments ----------------------------- */
 

@@ -29,12 +29,14 @@ export const env = {
     "BDT"
   ).toUpperCase(),
   stripeSecretKey: process.env.STRIPE_SECRET_KEY || "",
+  stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || "",
   geminiApiKey: process.env.GEMINI_API_KEY || "",
   geminiModel: process.env.GEMINI_MODEL || "gemini-2.5-flash",
   chatbotRequireAuth:
     String(process.env.CHATBOT_REQUIRE_AUTH || "true").toLowerCase() !== "false",
   imgbbApiKey: process.env.IMGBB_API_KEY || "",
   privateUploadDir: process.env.PRIVATE_UPLOAD_DIR || "",
+  contactToEmail: process.env.CONTACT_TO_EMAIL || process.env.EMAIL_FROM || "support@bechedaw.com",
   smtp: {
     host: process.env.SMTP_HOST || "",
     port: Number(process.env.SMTP_PORT) || 587,

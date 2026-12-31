@@ -565,7 +565,7 @@ async function autoRefundPaidOrder(db, payment, order, reason) {
  * Apply the trusted result of a Stripe Checkout Session (already fetched from
  * Stripe by the caller). All state changes are atomic & idempotent.
  */
-async function processPaidSession(db, paymentDoc, session) {
+export async function processPaidSession(db, paymentDoc, session) {
   let payment = await payments(db).findOne({ _id: paymentDoc._id });
   if (!payment) throw notFound("Payment record not found");
   const order = await orders(db).findOne({ _id: payment.orderId });

@@ -1,4 +1,4 @@
-import { conflict, forbidden, notFound } from "../../lib/errors.js";
+import { badRequest, conflict, forbidden, notFound } from "../../lib/errors.js";
 import { tryObjectId } from "../../lib/ids.js";
 import { escapeRegex, parsePagination } from "../../lib/validate.js";
 import { NOTIFICATION_TYPES } from "../../lib/constants.js";
@@ -43,7 +43,9 @@ async function userMiniMap(db, ids) {
  * order document — never from the request body.
  */
 export async function createReview(db, user, { orderId, rating, comment }) {
-  const order = await db.collection("orders").findOne({ _id: orderId });
+  const oid = tryObjectId(orderId);
+  if (!oid) throw notFound("Order not found");
+  const order = await db.collection("orders").findOne({ _id: oid });
   if (!order) throw notFound("Order not found");
   if (String(order.buyerId) !== String(user.id)) {
     throw forbidden("Only the buyer of this order can review it");
@@ -166,7 +168,7 @@ export async function listReviewsAdmin(db, rawQuery = {}) {
   const rating = String(rawQuery.rating ?? "");
   if (rating) {
     const r = Number.parseInt(rating, 10);
-    if (!Number.isInteger(r) || r < 1 || r > 5) throw new Error("Invalid rating filter");
+    if (!Number.isInteger(r) || r < 1 || r > 5) throw badRequest("Invalid rating filter");
     filter.rating = r;
   }
   const q = String(rawQuery.q ?? "").trim().slice(0, 100);

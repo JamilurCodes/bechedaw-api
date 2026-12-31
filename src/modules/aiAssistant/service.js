@@ -70,7 +70,7 @@ function describeCriteria(criteria) {
  * Validate model-produced criteria against strict allowlists before they touch
  * the database query builder. Anything invalid is dropped, never trusted.
  */
-function sanitizeCriteria(raw, categories) {
+export function sanitizeCriteria(raw, categories) {
   const criteria = {};
   if (!raw || typeof raw !== "object") return criteria;
   const q = typeof raw.q === "string" ? raw.q.trim().slice(0, 60) : "";
