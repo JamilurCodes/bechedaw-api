@@ -2,7 +2,7 @@
 
 Express 5 ESM API for Bechedaw.com. It talks to MongoDB through the native `mongodb` driver, verifies Better Auth-issued JWTs against the web app's JWKS, integrates Stripe Checkout (with an optional webhook), exposes public catalog search and dashboards, stores private seller documents, sends optional SMTP email, and grounds the Bechedaw Assistant in live listings.
 
-See the root [`README.md`](../README.md) for full project setup and [`docs/API_REFERENCE.md`](../docs/API_REFERENCE.md) for every route group.
+This repository is self-contained for API setup. The companion Next.js client lives in the separate `bechedaw-web` repository (sibling `../web` in a combined workspace). See [`docs/API_REFERENCE.md`](./docs/API_REFERENCE.md) for every route group and the production deployment notes below.
 
 ## Requirements
 
@@ -113,3 +113,22 @@ npm test
 Covered workflows include: health/readiness, security headers, malformed JSON, live-user auth/bans, role boundaries, profile allowlists, listing search/filter/pagination, seller listing submission, wishlist isolation, contact validation/sanitization/SMTP-safe skip, seller application and seller account approve/reject, listing moderation approve/reject, signed Stripe webhook verification/idempotency/mismatch rejection, payment verification input/ownership/receipt checks, order ship/deliver/cancel transitions, duplicate payment prevention, review eligibility/duplicates, assistant request validation and criteria sanitization, analytics dashboards, notifications scoping/read state, and upload validation/private document storage.
 
 The suite deliberately does not make external network calls to Stripe, Gemini, ImgBB, or SMTP. A real Stripe test-card payment, live webhook delivery, live Gemini response, and SMTP delivery remain external manual checks. Do not claim they passed without running them with real credentials.
+
+## Production deployment
+
+This package is a long-running Node.js service (not a static/serverless-only app). Use placeholder values from your hosting provider; never commit production secrets.
+
+1. Provision MongoDB (for example MongoDB Atlas or a secured self-hosted replica set) and create a dedicated database user with read/write access to the Bechedaw database. Enable TLS, network restrictions, backups, and monitoring. Give the web and API services the same `MONGODB_URI` and database name (`MONGODB_DB_NAME` for the API, `DB_NAME` for the web app).
+2. Configure API environment variables from `.env.example`:
+   - Required: `NODE_ENV=production`, `MONGODB_URI`, `MONGODB_DB_NAME`, `BETTER_AUTH_URL=https://YOUR_WEB_DOMAIN`, `CLIENT_URL=https://YOUR_WEB_DOMAIN`, `CORS_ORIGINS=https://YOUR_WEB_DOMAIN`, `JWT_AUDIENCE` matching the web app.
+   - Recommended/required for enabled features: `STRIPE_SECRET_KEY`, `STRIPE_CURRENCY`, optional `STRIPE_WEBHOOK_SECRET`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `CHATBOT_REQUIRE_AUTH`, `IMGBB_API_KEY`.
+   - Email: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM`, `CONTACT_TO_EMAIL`. Leave blank to run without email; contact messages still persist with `delivered: false`.
+   - Storage: set `PRIVATE_UPLOAD_DIR` to an absolute path on a persistent volume outside the application source tree. The default `uploads/private/` directory is local-only and ephemeral on most hosts.
+   - `PORT` is provider-assigned or `8000`; do not hardcode a public port in code.
+3. Install with `npm ci --omit=dev`, then start with `npm start`. Startup connects to MongoDB, runs idempotent index creation, and listens on `PORT`.
+4. Expose `GET /api/health` for liveness and `GET /api/health/ready` for readiness checks. Route HTTPS traffic to the service and keep the API origin reachable from the web server for `/api/backend/*` rewrites.
+5. Stripe webhook (optional): register `https://YOUR_API_DOMAIN/api/payments/webhook` in Stripe for the events handled by `src/modules/payments/webhook.js` (`checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired`) and place the signing secret in `STRIPE_WEBHOOK_SECRET`. If webhook support is not needed, leave the secret blank; the route returns 503 and protected `GET /api/payments/verify` remains the primary payment-confirmation path.
+6. Mount persistent private storage at `PRIVATE_UPLOAD_DIR` and back it up. Ensure the service user can read/write it. Public listing images still require `IMGBB_API_KEY`.
+7. After deployment, verify `https://YOUR_API_DOMAIN/api/health/ready`, sign in through the web app, check a protected `/api/users/me` call through the Next rewrite, and run the external acceptance plan with real provider test credentials.
+
+Real Google OAuth, Stripe card payments/live webhook delivery, live Gemini responses, ImgBB uploads, SMTP delivery, and production hosting were not verified by local automated tests.
