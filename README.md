@@ -53,7 +53,8 @@ This repository is self-contained for API setup. The companion Next.js client li
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | No | Optional Bechedaw Assistant provider |
 | `CHATBOT_REQUIRE_AUTH` | No | Default `true`; set `false` to allow anonymous assistant requests |
 | `IMGBB_API_KEY` | No | Optional public image uploads |
-| `PRIVATE_UPLOAD_DIR` | No | Optional filesystem directory for private seller documents (outside the web root) |
+| `PRIVATE_STORAGE_DRIVER` | No | `local` (default outside Vercel) or `mongodb` (GridFS private bucket; defaults to `mongodb` on Vercel) |
+| `PRIVATE_UPLOAD_DIR` | No | Optional filesystem directory for private seller documents when using the `local` driver (outside the web root) |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM` | No | Optional SMTP delivery; email safely skips when unconfigured |
 | `CONTACT_TO_EMAIL` | No | Contact-form recipient; defaults to `EMAIL_FROM` or `support@bechedaw.com` |
 
@@ -114,16 +115,20 @@ Covered workflows include: health/readiness, security headers, malformed JSON, l
 
 The suite deliberately does not make external network calls to Stripe, Gemini, ImgBB, or SMTP. A real Stripe test-card payment, live webhook delivery, live Gemini response, and SMTP delivery remain external manual checks. Do not claim they passed without running them with real credentials.
 
+## Vercel serverless deployment
+
+The repository includes `vercel.json` and `api/index.js`, which wraps the Express app as a Vercel Node.js function. On Vercel, `PRIVATE_STORAGE_DRIVER` defaults to `mongodb` so private seller documents are stored durably in MongoDB GridFS (`privateUploadFiles.files` / `.chunks`) instead of the ephemeral filesystem. Set `MONGODB_URI`, `MONGODB_DB_NAME`, `BETTER_AUTH_URL`, `CORS_ORIGINS`, `CLIENT_URL`, `JWT_AUDIENCE`, and the provider keys as Vercel production environment variables, then deploy with `vercel --prod`. Do not upload `.env` files; `.vercelignore` excludes them.
+
 ## Production deployment
 
-This package is a long-running Node.js service (not a static/serverless-only app). Use placeholder values from your hosting provider; never commit production secrets.
+This package is a long-running Node.js service locally and can also run as a Vercel serverless function using the included `api/index.js` entrypoint. Use placeholder values from your hosting provider; never commit production secrets.
 
 1. Provision MongoDB (for example MongoDB Atlas or a secured self-hosted replica set) and create a dedicated database user with read/write access to the Bechedaw database. Enable TLS, network restrictions, backups, and monitoring. Give the web and API services the same `MONGODB_URI` and database name (`MONGODB_DB_NAME` for the API, `DB_NAME` for the web app).
 2. Configure API environment variables from `.env.example`:
    - Required: `NODE_ENV=production`, `MONGODB_URI`, `MONGODB_DB_NAME`, `BETTER_AUTH_URL=https://YOUR_WEB_DOMAIN`, `CLIENT_URL=https://YOUR_WEB_DOMAIN`, `CORS_ORIGINS=https://YOUR_WEB_DOMAIN`, `JWT_AUDIENCE` matching the web app.
    - Recommended/required for enabled features: `STRIPE_SECRET_KEY`, `STRIPE_CURRENCY`, optional `STRIPE_WEBHOOK_SECRET`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `CHATBOT_REQUIRE_AUTH`, `IMGBB_API_KEY`.
    - Email: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM`, `CONTACT_TO_EMAIL`. Leave blank to run without email; contact messages still persist with `delivered: false`.
-   - Storage: set `PRIVATE_UPLOAD_DIR` to an absolute path on a persistent volume outside the application source tree. The default `uploads/private/` directory is local-only and ephemeral on most hosts.
+   - Storage: on Vercel use `PRIVATE_STORAGE_DRIVER=mongodb` (default on Vercel) for durable GridFS storage. On long-running hosts you can alternatively set `PRIVATE_STORAGE_DRIVER=local` and point `PRIVATE_UPLOAD_DIR` at an absolute path on a persistent volume outside the application source tree; the default `uploads/private/` directory is local-only and ephemeral on most hosts.
    - `PORT` is provider-assigned or `8000`; do not hardcode a public port in code.
 3. Install with `npm ci --omit=dev`, then start with `npm start`. Startup connects to MongoDB, runs idempotent index creation, and listens on `PORT`.
 4. Expose `GET /api/health` for liveness and `GET /api/health/ready` for readiness checks. Route HTTPS traffic to the service and keep the API origin reachable from the web server for `/api/backend/*` rewrites.

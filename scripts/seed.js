@@ -21,7 +21,8 @@
 import "dotenv/config";
 import { randomBytes } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
-import { MongoClient, ObjectId } from "mongodb";
+import { ObjectId } from "mongodb";
+import { closeDatabase, connectToDatabase } from "../src/config/db.js";
 
 const NODE_ENV = process.env.NODE_ENV || "development";
 const DB_NAME = (process.env.MONGODB_DB_NAME || process.env.DB_NAME || "bechedaw").trim();
@@ -45,19 +46,22 @@ try {
   // First seed run or no prior local credential file.
 }
 
+class SeedError extends Error {}
+
 function fail(message) {
-  console.error(`\n[seed] ${message}`);
-  process.exit(1);
+  throw new SeedError(message);
 }
 
-if (NODE_ENV === "production") {
-  fail("Refusing to run: NODE_ENV=production. The seed script only provisions development data.");
-}
-if (/(^|[-_])prod(uction)?($|[-_])/i.test(DB_NAME)) {
-  fail(`Refusing to run against database "${DB_NAME}" — it looks like a production database.`);
-}
-if (!process.env.MONGODB_URI) {
-  fail("MONGODB_URI is required (set it in api/.env).");
+function validateEnvironment() {
+  if (NODE_ENV === "production") {
+    fail("Refusing to run: NODE_ENV=production. The seed script only provisions development data.");
+  }
+  if (/(^|[-_])prod(uction)?($|[-_])/i.test(DB_NAME)) {
+    fail(`Refusing to run against database "${DB_NAME}" — it looks like a production database.`);
+  }
+  if (!process.env.MONGODB_URI) {
+    fail("MONGODB_URI is required (set it in api/.env).");
+  }
 }
 
 /* ------------------------------ Credentials ------------------------------ */
@@ -107,7 +111,6 @@ async function persistGeneratedCredentials() {
 
 /* --------------------------------- Client -------------------------------- */
 
-const client = new MongoClient(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 12000, maxPoolSize: 10 });
 let db;
 
 async function signUpThroughBetterAuth({ name, email, password, signupIntent, seedKey }) {
@@ -1093,9 +1096,9 @@ async function ensureWishlistAndNotifications({ users, listings }) {
 /* ---------------------------------- Main --------------------------------- */
 
 async function main() {
+  validateEnvironment();
   console.log(`[seed] Connecting to MongoDB (database: ${DB_NAME})…`);
-  await client.connect();
-  db = client.db(DB_NAME);
+  db = await connectToDatabase();
   await ensureDatabaseIndexes();
 
   console.log(`[seed] Provisioning accounts through Better Auth at ${AUTH_URL} …`);
@@ -1137,8 +1140,12 @@ async function main() {
 try {
   await main();
 } catch (error) {
-  console.error("[seed] Failed:", error?.message || error);
+  if (error instanceof SeedError) {
+    console.error(`\n[seed] ${error.message}`);
+  } else {
+    console.error("[seed] Failed:", error?.message || error);
+  }
   process.exitCode = 1;
 } finally {
-  await client.close().catch(() => {});
+  await closeDatabase();
 }
