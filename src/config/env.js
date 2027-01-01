@@ -2,6 +2,32 @@ import "dotenv/config";
 
 const stripTrailingSlash = (value) => String(value || "").replace(/\/+$/, "");
 
+function mongoHostnames(uri) {
+  const match = /^mongodb(?:\+srv)?:\/\/([^/?#]+)/.exec(String(uri || "").trim());
+  if (!match) return null;
+  let authority = match[1];
+  const atIndex = authority.lastIndexOf("@");
+  if (atIndex >= 0) authority = authority.slice(atIndex + 1);
+  const hosts = authority.split(",").map((host) => host.trim()).filter(Boolean);
+  if (!hosts.length) return null;
+  const hostnames = [];
+  for (const host of hosts) {
+    if (/\s/.test(host)) return null;
+    let hostname = host;
+    if (hostname.startsWith("[")) {
+      const end = hostname.indexOf("]");
+      if (end < 0) return null;
+      hostname = hostname.slice(1, end);
+    } else {
+      const colon = hostname.indexOf(":");
+      if (colon >= 0) hostname = hostname.slice(0, colon);
+    }
+    if (!hostname) return null;
+    hostnames.push(hostname.toLowerCase());
+  }
+  return hostnames;
+}
+
 export function productionEnvironmentErrors(source = process.env) {
   if (source.NODE_ENV !== "production") return [];
 
@@ -63,17 +89,11 @@ export function productionEnvironmentErrors(source = process.env) {
 
   const mongoUri = String(source.MONGODB_URI || "").trim();
   if (mongoUri) {
-    try {
-      const url = new URL(mongoUri);
-      if (
-        !["mongodb:", "mongodb+srv:"].includes(url.protocol) ||
-        !url.hostname ||
-        ["localhost", "127.0.0.1", "::1"].includes(url.hostname)
-      ) {
-        errors.push("MONGODB_URI must target a non-local MongoDB deployment");
-      }
-    } catch {
+    const hostnames = mongoHostnames(mongoUri);
+    if (!hostnames) {
       errors.push("MONGODB_URI must be a valid MongoDB connection string");
+    } else if (hostnames.some((hostname) => ["localhost", "127.0.0.1", "::1"].includes(hostname))) {
+      errors.push("MONGODB_URI must target a non-local MongoDB deployment");
     }
   }
 

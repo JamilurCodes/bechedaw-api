@@ -15,6 +15,13 @@ const validProductionEnv = {
 
 test("production environment accepts explicit HTTPS auth/CORS origins and Mongo database settings", () => {
   assert.deepEqual(productionEnvironmentErrors(validProductionEnv), []);
+  assert.deepEqual(
+    productionEnvironmentErrors({
+      ...validProductionEnv,
+      MONGODB_URI: "mongodb://user:pass@node1.example.test:27017,node2.example.test:27017/bechedaw?replicaSet=rs0",
+    }),
+    [],
+  );
 });
 
 test("production environment rejects missing settings and unsafe localhost origins", () => {
