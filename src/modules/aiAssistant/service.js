@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import { badGateway, serviceUnavailable } from "../../lib/errors.js";
+import { badGateway, badRequest, serviceUnavailable } from "../../lib/errors.js";
+import { createAbortError, isAbortError, throwIfAborted } from "../../lib/abort.js";
 import { env } from "../../config/env.js";
 import { LISTING_CONDITIONS, LISTING_SORTS } from "../../lib/constants.js";
 import { searchPublicListings } from "../listings/service.js";
@@ -7,6 +8,15 @@ import { serializeAssistantListing } from "../listings/serializer.js";
 
 export const MAX_MESSAGE_LENGTH = 600;
 export const MAX_HISTORY_MESSAGES = 6;
+
+export function sanitizeAssistantText(value, maxLength = MAX_MESSAGE_LENGTH) {
+  if (typeof value !== "string") return "";
+  const withoutControls = Array.from(value, (character) => {
+    const codePoint = character.codePointAt(0) || 0;
+    return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f) ? " " : character;
+  }).join("");
+  return withoutControls.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLength);
+}
 
 let client = null;
 function getClient() {
@@ -101,8 +111,13 @@ export function sanitizeCriteria(raw, categories) {
   return criteria;
 }
 
-async function generateJson({ systemInstruction, contents, responseSchema }) {
+async function generateJson({ systemInstruction, contents, responseSchema, signal }) {
+  throwIfAborted(signal);
   const ai = getClient();
+  // Gemini's `abortSignal` is documented as client-side only: it stops waiting
+  // for the local request, but does not cancel the remote model operation.
+  const timeoutSignal = AbortSignal.timeout(25000);
+  const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
   try {
     const response = await ai.models.generateContent({
       model: env.geminiModel,
@@ -113,13 +128,15 @@ async function generateJson({ systemInstruction, contents, responseSchema }) {
         responseSchema,
         temperature: 0.2,
         maxOutputTokens: 1024,
-        abortSignal: AbortSignal.timeout(25000),
+        abortSignal: requestSignal,
       },
     });
+    throwIfAborted(signal);
     const text = response?.text;
     if (!text) throw new Error("Empty model response");
     return JSON.parse(text);
   } catch (error) {
+    if (signal?.aborted) throw createAbortError();
     if (error?.status === 503 && error?.code === "AI_NOT_CONFIGURED") throw error;
     console.error(`[assistant] Gemini request failed: ${error?.message || error}`);
     throw badGateway(
@@ -134,8 +151,10 @@ function formatHistory(history) {
   const lines = [];
   for (const item of history.slice(-MAX_HISTORY_MESSAGES)) {
     if (!item || typeof item.content !== "string") continue;
+    const content = sanitizeAssistantText(item.content, 400);
+    if (!content) continue;
     const role = item.role === "assistant" ? "Assistant" : "User";
-    lines.push(`${role}: ${item.content.slice(0, 400)}`);
+    lines.push(`${role}: ${content}`);
   }
   return lines.length ? `Recent conversation:\n${lines.join("\n")}\n\n` : "";
 }
@@ -158,14 +177,27 @@ function deterministicSummary(listings, total) {
  * MongoDB → model summarizes ONLY the safe public result rows. Listing cards
  * in the UI always come from the database response, never from model text.
  */
-export async function chatWithAssistant(db, { message, history = [] }) {
+export async function chatWithAssistant(db, { message, history = [] }, options = {}) {
+  const {
+    signal,
+    generate = generateJson,
+    searchListings = searchPublicListings,
+  } = options;
+  throwIfAborted(signal);
   getClient(); // 503 before doing any work when unconfigured
+  const safeMessage = sanitizeAssistantText(message);
+  if (safeMessage.length < 2) throw badRequest("Please type a short message", "INVALID_MESSAGE");
+  throwIfAborted(signal);
 
   const categories = await db
     .collection("categories")
-    .find({ isActive: true }, { projection: { name: 1, slug: 1 } })
+    .find(
+      { isActive: true },
+      { projection: { name: 1, slug: 1 }, ...(signal ? { signal } : {}) },
+    )
     .sort({ name: 1 })
     .toArray();
+  throwIfAborted(signal);
   const categoryList = categories.length
     ? categories.map((c) => `${c.name} (slug: ${c.slug})`).join(", ")
     : "none configured";
@@ -186,12 +218,14 @@ Decide the user's intent:
 
 Never invent listings, prices, sellers, reviews, or stock. Never promise that an item is in stock.`;
 
-  const parseContents = `${formatHistory(history)}User: ${message}`;
-  const parsed = await generateJson({
+  const parseContents = `${formatHistory(history)}User: ${safeMessage}`;
+  const parsed = await generate({
     systemInstruction: parsePrompt,
     contents: parseContents,
     responseSchema: parseSchema,
+    signal,
   });
+  throwIfAborted(signal);
 
   const intent = ["search", "info", "greeting", "other"].includes(parsed?.intent) ? parsed.intent : "other";
   const criteria = sanitizeCriteria(parsed?.criteria, categories);
@@ -213,14 +247,19 @@ Never invent listings, prices, sellers, reviews, or stock. Never promise that an
 
   // Always run the server-side search service, even with empty criteria, so
   // results come from the live database and only approved listings.
+  throwIfAborted(signal);
   let searchResult;
   try {
-    searchResult = await searchPublicListings(db, { ...criteria, page: 1, limit: 6 });
+    searchResult = await searchListings(db, { ...criteria, page: 1, limit: 6 }, { signal });
   } catch (error) {
+    if (signal?.aborted) throw createAbortError();
+    if (isAbortError(error)) throw error;
     console.warn(`[assistant] criteria rejected by search service: ${error.message}`);
-    searchResult = await searchPublicListings(db, { page: 1, limit: 6 });
+    throwIfAborted(signal);
+    searchResult = await searchListings(db, { page: 1, limit: 6 }, { signal });
     for (const key of Object.keys(criteria)) delete criteria[key];
   }
+  throwIfAborted(signal);
 
   const listings = searchResult.items.map(serializeAssistantListing);
 
@@ -258,16 +297,21 @@ STRICT RULES:
 - If the user's filters found nothing relevant, say so plainly and suggest adjusting filters.
 Return JSON: {"message": "..."}`;
 
+  throwIfAborted(signal);
   let summaryMessage = "";
   let source = "gemini";
   try {
-    const summary = await generateJson({
+    const summary = await generate({
       systemInstruction: summaryPrompt,
-      contents: `User request: ${message}\n\nApplied filters: ${describeCriteria(criteria)}\n\nDatabase search results (${searchResult.meta.total} total, showing ${safeRows.length}):\n${JSON.stringify(safeRows)}`,
+      contents: `User request: ${safeMessage}\n\nApplied filters: ${describeCriteria(criteria)}\n\nDatabase search results (${searchResult.meta.total} total, showing ${safeRows.length}):\n${JSON.stringify(safeRows)}`,
       responseSchema: summarySchema,
+      signal,
     });
+    throwIfAborted(signal);
     summaryMessage = typeof summary?.message === "string" ? summary.message.trim().slice(0, 1200) : "";
   } catch (error) {
+    if (signal?.aborted) throw createAbortError();
+    if (isAbortError(error)) throw error;
     // The listing data is still real and useful; fall back to a deterministic summary.
     console.warn(`[assistant] summary failed, using deterministic summary: ${error.message}`);
     source = "database-fallback";

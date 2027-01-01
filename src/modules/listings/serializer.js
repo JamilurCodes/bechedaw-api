@@ -1,4 +1,5 @@
 import { fromMinorUnits } from "../../lib/currency.js";
+import { throwIfAborted } from "../../lib/abort.js";
 import { tryObjectId } from "../../lib/ids.js";
 import { isReservationActive } from "./repository.js";
 
@@ -6,8 +7,9 @@ import { isReservationActive } from "./repository.js";
  * Hydrate listing documents with category, public seller info and review
  * ratings using a fixed number of batched queries (no N+1).
  */
-export async function hydrateListings(db, docs, { admin = false } = {}) {
+export async function hydrateListings(db, docs, { admin = false, signal } = {}) {
   if (!docs.length) return [];
+  throwIfAborted(signal);
 
   const categoryIds = [
     ...new Set(docs.map((d) => d.categoryId).filter(Boolean).map((id) => String(id))),
@@ -18,9 +20,13 @@ export async function hydrateListings(db, docs, { admin = false } = {}) {
   const sellerObjectIds = sellerIds.map((id) => tryObjectId(id)).filter(Boolean);
   const listingIds = docs.map((d) => d._id);
 
+  const signalOptions = signal ? { signal } : undefined;
   const [categories, sellers, ratingRows] = await Promise.all([
     categoryIds.length
-      ? db.collection("categories").find({ _id: { $in: categoryIds } }).toArray()
+      ? db
+          .collection("categories")
+          .find({ _id: { $in: categoryIds } }, signalOptions)
+          .toArray()
       : [],
     sellerObjectIds.length
       ? db
@@ -36,22 +42,26 @@ export async function hydrateListings(db, docs, { admin = false } = {}) {
                 isBanned: 1,
                 createdAt: 1,
               },
+              ...(signal ? { signal } : {}),
             },
           )
           .toArray()
       : [],
     db
       .collection("reviews")
-      .aggregate([
-        { $match: { listingId: { $in: listingIds } } },
-        {
-          $group: {
-            _id: "$listingId",
-            average: { $avg: "$rating" },
-            count: { $sum: 1 },
+      .aggregate(
+        [
+          { $match: { listingId: { $in: listingIds } } },
+          {
+            $group: {
+              _id: "$listingId",
+              average: { $avg: "$rating" },
+              count: { $sum: 1 },
+            },
           },
-        },
-      ])
+        ],
+        signalOptions,
+      )
       .toArray(),
   ]);
 

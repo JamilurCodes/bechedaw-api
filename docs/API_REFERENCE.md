@@ -8,6 +8,7 @@ Abbreviations: **Public** = no login; **User** = any active authenticated accoun
 
 | Method | Path | Access | Input/behavior |
 | --- | --- | --- | --- |
+| GET | `/` | Public | Informational service landing with health/readiness paths; no database required |
 | GET | `/health` | Public | Liveness only; no secrets |
 | GET | `/health/ready` | Public | MongoDB readiness; returns 503 when DB is unavailable |
 | `*` | `/api/auth/*` (Next-owned) | Better Auth session | Sign-up/sign-in/sign-out/session/token/JWKS handlers; not an Express route |

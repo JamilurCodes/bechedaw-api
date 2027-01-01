@@ -1,5 +1,6 @@
 import { badRequest, conflict, notFound } from "../../lib/errors.js";
 import { fromMinorUnits, assertPlatformCurrency, toMinorUnits } from "../../lib/currency.js";
+import { isAbortError } from "../../lib/abort.js";
 import { tryObjectId } from "../../lib/ids.js";
 import { LISTING_LIMITS, NOTIFICATION_TYPES } from "../../lib/constants.js";
 import {
@@ -22,15 +23,16 @@ async function findUserContact(db, userId) {
     .findOne({ _id: oid }, { projection: { name: 1, email: 1 } });
 }
 
-export async function searchPublicListings(db, rawQuery = {}) {
+export async function searchPublicListings(db, rawQuery = {}, { signal } = {}) {
   let filterInfo;
   try {
-    filterInfo = await buildListingFilter(db, rawQuery, { admin: false });
+    filterInfo = await buildListingFilter(db, rawQuery, { admin: false, signal });
   } catch (error) {
+    if (signal?.aborted || isAbortError(error)) throw error;
     throw badRequest(error.message, "INVALID_SEARCH");
   }
-  const { docs, total } = await findListingsPage(db, filterInfo);
-  const items = await hydrateListings(db, docs);
+  const { docs, total } = await findListingsPage(db, filterInfo, { signal });
+  const items = await hydrateListings(db, docs, { signal });
   return {
     items,
     meta: buildPageMeta({ page: filterInfo.page, limit: filterInfo.limit, total }),

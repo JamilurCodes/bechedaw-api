@@ -35,7 +35,7 @@ export function createServerlessHandler({
 
   return async function handler(req, res) {
     const pathname = String(req.url || "").split("?")[0];
-    const livenessOnly = pathname === "/api/health";
+    const livenessOnly = pathname === "/" || pathname === "/api/health";
 
     if (!livenessOnly) {
       try {

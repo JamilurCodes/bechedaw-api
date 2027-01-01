@@ -1,4 +1,5 @@
 import { tryObjectId } from "../../lib/ids.js";
+import { throwIfAborted } from "../../lib/abort.js";
 import { escapeRegex, parsePagination } from "../../lib/validate.js";
 import {
   LISTING_CONDITIONS,
@@ -29,7 +30,8 @@ function priceParamToMinor(raw, name) {
  * Every value is validated against an allowlist or escaped — no raw input ever
  * reaches the query object.
  */
-export async function buildListingFilter(db, query = {}, { admin = false } = {}) {
+export async function buildListingFilter(db, query = {}, { admin = false, signal } = {}) {
+  throwIfAborted(signal);
   const filter = {};
   const and = [];
 
@@ -64,7 +66,10 @@ export async function buildListingFilter(db, query = {}, { admin = false } = {})
     } else {
       const cat = await db
         .collection("categories")
-        .findOne({ slug: category.toLowerCase() }, { projection: { _id: 1 } });
+        .findOne(
+          { slug: category.toLowerCase() },
+          { projection: { _id: 1 }, ...(signal ? { signal } : {}) },
+        );
       if (cat) filter.categoryId = cat._id;
       else emptyResult = true;
     }
@@ -115,13 +120,15 @@ export async function buildListingFilter(db, query = {}, { admin = false } = {})
   return { filter, sort: LISTING_SORTS[sortKey], sortKey, page, limit, skip, emptyResult };
 }
 
-export async function findListingsPage(db, { filter, sort, skip, limit, emptyResult }) {
+export async function findListingsPage(db, { filter, sort, skip, limit, emptyResult }, { signal } = {}) {
+  throwIfAborted(signal);
   if (emptyResult) {
     return { docs: [], total: 0 };
   }
+  const findOptions = signal ? { signal } : undefined;
   const [docs, total] = await Promise.all([
-    listings(db).find(filter).sort(sort).skip(skip).limit(limit).toArray(),
-    listings(db).countDocuments(filter),
+    listings(db).find(filter, findOptions).sort(sort).skip(skip).limit(limit).toArray(),
+    listings(db).countDocuments(filter, findOptions),
   ]);
   return { docs, total };
 }

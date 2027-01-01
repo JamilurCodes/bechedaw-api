@@ -239,6 +239,12 @@ after(async () => {
 
 test("Bechedaw API integration coverage", { skip: !hasMongoUri }, async (t) => {
   await t.test("health, security headers and malformed JSON handling", async () => {
+    const root = await request("/");
+    assert.equal(root.status, 200);
+    const rootPayload = await root.json();
+    assert.equal(rootPayload.data.service, "bechedaw-api");
+    assert.equal(rootPayload.data.health, "/api/health");
+
     const health = await request("/api/health");
     assert.equal(health.status, 200);
     assert.equal((await health.json()).data.service, "bechedaw-api");
@@ -1093,6 +1099,110 @@ test("Bechedaw API integration coverage", { skip: !hasMongoUri }, async (t) => {
     assert.equal(invalidRaw.maxPrice, undefined);
     assert.equal(invalidRaw.category, category.slug);
     assert.deepEqual(sanitizeCriteria(null, categories), {});
+  });
+
+  await t.test("assistant route preserves normal responses and cancels provider work on client disconnect", async () => {
+    const { env } = await import("../src/config/env.js");
+    const originalKey = env.geminiApiKey;
+    const originalFetch = globalThis.fetch;
+    const providerCalls = [];
+    let handler = null;
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input?.url || "");
+      if (url.includes("generativelanguage.googleapis.com")) {
+        providerCalls.push({ url, init });
+        if (!handler) throw new Error("No mocked Gemini handler configured");
+        return handler({ init });
+      }
+      return originalFetch(input, init);
+    };
+    env.geminiApiKey = "test-gemini-key";
+
+    const okPayload = {
+      intent: "info",
+      criteria: { q: "", category: "", minPrice: -1, maxPrice: -1, location: "", sort: "newest" },
+      reply: "Payments are handled through Stripe.",
+    };
+    const okResponse = () =>
+      new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(okPayload) }] } }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    try {
+      handler = async ({ init }) => {
+        assert.equal(init?.signal instanceof AbortSignal, true);
+        assert.equal(init.signal.aborted, false);
+        return okResponse();
+      };
+      const normal = await request("/api/assistant/chat", {
+        user: users.buyer,
+        method: "POST",
+        body: { message: "How do payments work?" },
+      });
+      assert.equal(normal.status, 200);
+      const normalPayload = await normal.json();
+      assert.equal(normalPayload.success, true);
+      assert.equal(normalPayload.data.intent, "info");
+      assert.equal(normalPayload.data.message, "Payments are handled through Stripe.");
+      assert.equal(normalPayload.data.listings.length, 0);
+      assert.equal(providerCalls.length, 1);
+      assert.equal(providerCalls[0].init.signal.aborted, false);
+
+      let providerStartedResolve;
+      const providerStarted = new Promise((resolve) => {
+        providerStartedResolve = resolve;
+      });
+      let providerAbortedResolve;
+      const providerAborted = new Promise((resolve) => {
+        providerAbortedResolve = resolve;
+      });
+      handler = ({ init }) => {
+        providerStartedResolve();
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => {
+            const error = new Error("Aborted");
+            error.name = "AbortError";
+            providerAbortedResolve();
+            reject(error);
+          };
+          if (init?.signal?.aborted) onAbort();
+          else init?.signal?.addEventListener("abort", onAbort, { once: true });
+        });
+      };
+
+      const clientAbort = new AbortController();
+      const token = await tokenFor(users.buyer);
+      const pending = originalFetch(`${apiBase}/api/assistant/chat`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ message: "Find a used phone" }),
+        signal: clientAbort.signal,
+      });
+      await providerStarted;
+      assert.equal(providerCalls.length, 2);
+      assert.equal(providerCalls[1].init.signal.aborted, false);
+
+      clientAbort.abort();
+      await assert.rejects(pending, (error) => error?.name === "AbortError");
+      await providerAborted;
+      assert.equal(providerCalls[1].init.signal.aborted, true);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.equal(providerCalls.length, 2);
+
+      handler = async () => okResponse();
+      const afterAbort = await request("/api/assistant/chat", {
+        user: users.buyer,
+        method: "POST",
+        body: { message: "How do payments work?" },
+      });
+      assert.equal(afterAbort.status, 200);
+      assert.equal((await afterAbort.json()).data.message, "Payments are handled through Stripe.");
+      assert.equal(providerCalls.length, 3);
+    } finally {
+      globalThis.fetch = originalFetch;
+      env.geminiApiKey = originalKey;
+    }
   });
 
   await t.test("analytics dashboards enforce roles and report live data", async () => {

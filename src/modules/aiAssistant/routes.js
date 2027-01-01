@@ -5,6 +5,8 @@ import { aiLimiter } from "../../middleware/rateLimit.js";
 import { asyncHandler } from "../../lib/errors.js";
 import { validate } from "../../lib/validate.js";
 import { env } from "../../config/env.js";
+import { isAbortError } from "../../lib/abort.js";
+import { createRequestAbortSignal } from "../../lib/requestAbort.js";
 import { chatWithAssistant, MAX_HISTORY_MESSAGES, MAX_MESSAGE_LENGTH } from "./service.js";
 
 const chatSchema = z
@@ -39,9 +41,19 @@ router.use(env.chatbotRequireAuth ? verifyToken : optionalAuth, aiLimiter);
 router.post(
   "/chat",
   asyncHandler(async (req, res) => {
-    const input = validate(chatSchema, req.body, "Message");
-    const result = await chatWithAssistant(req.db, input);
-    res.json({ success: true, data: result });
+    const requestAbort = createRequestAbortSignal(req, res);
+    try {
+      const input = validate(chatSchema, req.body, "Message");
+      if (requestAbort.signal.aborted) return;
+      const result = await chatWithAssistant(req.db, input, { signal: requestAbort.signal });
+      if (requestAbort.signal.aborted || res.destroyed || res.writableEnded) return;
+      res.json({ success: true, data: result });
+    } catch (error) {
+      if (requestAbort.signal.aborted || isAbortError(error)) return;
+      throw error;
+    } finally {
+      requestAbort.cleanup();
+    }
   }),
 );
 

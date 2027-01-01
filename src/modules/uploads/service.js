@@ -16,15 +16,39 @@ const MIME_EXTENSIONS = {
 
 export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
+/** Detect the supported formats from their binary signatures, not request headers. */
+export function detectFileMime(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) return null;
+  if (buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return "image/jpeg";
+  if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (buffer.subarray(0, 6).toString("ascii").match(/^GIF8[79]a$/)) return "image/gif";
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  if (buffer.subarray(0, 5).toString("ascii") === "%PDF-") return "application/pdf";
+  return null;
+}
+
+export function validateUploadedFile(file, allowedTypes, label) {
+  if (!file?.buffer?.length) throw badRequest(`${label} file is required`, "FILE_REQUIRED");
+  if (!allowedTypes.includes(file.mimetype)) {
+    throw badRequest(`Unsupported ${label.toLowerCase()} type.`, "UNSUPPORTED_FILE_TYPE");
+  }
+  if (detectFileMime(file.buffer) !== file.mimetype) {
+    throw badRequest("File contents do not match the declared file type.", "FILE_SIGNATURE_MISMATCH");
+  }
+}
+
 /**
  * Upload a public listing/profile image to ImgBB. Only the trusted URL returned
  * by ImgBB is stored; arbitrary client-supplied URLs are validated separately.
  */
 export async function uploadPublicImage(file) {
-  if (!file?.buffer?.length) throw badRequest("Image file is required", "FILE_REQUIRED");
-  if (!IMAGE_MIME_TYPES.includes(file.mimetype)) {
-    throw badRequest("Unsupported image type. Use JPEG, PNG, WebP or GIF.", "UNSUPPORTED_FILE_TYPE");
-  }
+  validateUploadedFile(file, IMAGE_MIME_TYPES, "Image");
   if (!env.imgbbApiKey) {
     throw serviceUnavailable(
       "Image uploads are not configured on this server. Paste a direct image URL instead.",
@@ -65,10 +89,7 @@ export async function uploadPublicImage(file) {
 
 /** Persist a private verification document outside the public web root. */
 export async function savePrivateDocument(db, user, file) {
-  if (!file?.buffer?.length) throw badRequest("Document file is required", "FILE_REQUIRED");
-  if (!DOCUMENT_MIME_TYPES.includes(file.mimetype)) {
-    throw badRequest("Unsupported document type. Upload a PDF, JPEG, PNG or WebP file.", "UNSUPPORTED_FILE_TYPE");
-  }
+  validateUploadedFile(file, DOCUMENT_MIME_TYPES, "Document");
   if (file.size > MAX_UPLOAD_BYTES) throw badRequest("File is too large. Maximum allowed size is 5 MB.");
 
   const extension = MIME_EXTENSIONS[file.mimetype] || "bin";

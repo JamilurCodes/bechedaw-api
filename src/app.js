@@ -45,12 +45,31 @@ export function createApp() {
     }),
   );
 
-  // Conservative security headers (no external dependencies).
+  // Security headers for JSON and private download responses.
   app.use((_req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
     res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+    if (env.isProduction) {
+      res.setHeader("Strict-Transport-Security", "max-age=63072000; includeSubDomains");
+    }
     next();
+  });
+
+  // Informational landing for the API origin (no database required).
+  app.get("/", (_req, res) => {
+    res.json({
+      success: true,
+      data: {
+        service: "bechedaw-api",
+        status: "ok",
+        health: "/api/health",
+        readiness: "/api/health/ready",
+      },
+    });
   });
 
   // Optional Stripe webhook must receive the exact raw request body for
